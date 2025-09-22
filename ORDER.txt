@@ -1,0 +1,101 @@
+[API Layer / Controller]
+----------------------------------
+OrdersController / EventsController / VenuesController / GuestsController
+- Receives HTTP requests
+- Maps to Commands
+- Calls AsyncCommandBus.dispatch(command)
+
+        |
+        v
+
+[Async Command Bus]
+----------------------------------
+AsyncCommandBus
+- Receives Command objects
+- Looks up CommandHandler via CommandHandlersInformation
+- Submits command handling to ExecutorService (async)
+        |
+        v
+
+[Command Handlers]
+----------------------------------
+CreateEventCommandHandler / CreateBookingCommandHandler / RegisterGuestCommandHandler / CreateVenueCommandHandler
+- Calls corresponding Application Service (EventCreator, BookingCreator, GuestCreator, VenueCreator)
+- Handles caching, logging, domain event recording
+        |
+        v
+
+[Application Services]
+----------------------------------
+EventCreator / BookingCreator / GuestCreator / VenueCreator
+- Executes use-case
+- Validates business rules
+- Creates Aggregate Root instances
+- Pulls Domain Events
+- Saves Aggregate Root to Repository
+- Publishes Domain Events via EventBus → PostgreSQL
+        |
+        v
+
+[Aggregate Roots & Domain Entities]
+----------------------------------
+Event (AR)             Venue (AR)             Booking (AR)             Guest (AR)
+- TicketType (entity)   - Staff (entity)       - references EventId    - optional internal entities
+- StaffAssignment       - domain rules         - references GuestId
+- domain rules          - enforce invariants   - booking status rules
+- enforce invariants
+
+        |
+        v
+
+[Repositories (with Observability)]
+----------------------------------
+EventRepository / VenueRepository / BookingRepository / GuestRepository
+- Save / load Aggregate Roots (ARs)
+- Only ARs persisted
+- Monitored repositories (like MonitoredJpaPlateRepository) measure:
+    - SQL execution time (Timer)
+    - Success / failure counters (Counter)
+- Supports metrics & observability for monitoring high-load scenarios
+
+        |
+        v
+
+[Event Bus / Event Store]
+----------------------------------
+PostgreSqlEventBus
+- Receives Domain Events from Aggregates
+- Persists events in `domain_events` table
+- Acts as Transactional Outbox
+- Supports Event Sourcing
+
+        |
+        v
+
+[Event Store Table: domain_events]
+----------------------------------
+Columns: id, aggregate_id, name, body, occurred_on, consumed
+- Stores all domain events
+- Events marked as consumed after processing
+- Can be polled asynchronously
+
+        |
+        v
+
+[PostgreSQL Event Consumer / Async Publisher]
+----------------------------------
+PostgreSqlConsumer
+- Scheduled polling (fixed delay, chunks)
+- Queries `domain_events` WHERE consumed = false
+- Builds DomainEvent instances via fromPrimitives()
+- Publishes events asynchronously to EventBus
+- Marks events as consumed
+
+        |
+        v
+
+[Async Event Listeners / Other Microservices]
+----------------------------------
+- Update read models (Query-side)
+- Trigger downstream processes: PaymentService, NotificationService, Email/SMS
+- Event-driven eventual consistency
