@@ -1,6 +1,9 @@
+
+UML-style Text Diagram: SaaS Event Booking with Event Store, Async Consumers, and Observability
+
 [API Layer / Controller]
 ----------------------------------
-OrdersController / EventsController / VenuesController / GuestsController
+OrdersController / PlateController
 - Receives HTTP requests
 - Maps to Commands
 - Calls AsyncCommandBus.dispatch(command)
@@ -19,15 +22,15 @@ AsyncCommandBus
 
 [Command Handlers]
 ----------------------------------
-CreateEventCommandHandler / CreateBookingCommandHandler / RegisterGuestCommandHandler / CreateVenueCommandHandler
-- Calls corresponding Application Service (EventCreator, BookingCreator, GuestCreator, VenueCreator)
+CreateOrderCommandHandler / CreatePlateCommandHandler
+- Calls corresponding Application Service (OrderCreator, PlateCreator)
 - Handles caching, logging, domain event recording
         |
         v
 
 [Application Services]
 ----------------------------------
-EventCreator / BookingCreator / GuestCreator / VenueCreator
+OrderCreator / PlateCreator
 - Executes use-case
 - Validates business rules
 - Creates Aggregate Root instances
@@ -39,18 +42,21 @@ EventCreator / BookingCreator / GuestCreator / VenueCreator
 
 [Aggregate Roots & Domain Entities]
 ----------------------------------
-Event (AR)             Venue (AR)             Booking (AR)             Guest (AR)
-- TicketType (entity)   - Staff (entity)       - references EventId    - optional internal entities
-- StaffAssignment       - domain rules         - references GuestId
-- domain rules          - enforce invariants   - booking status rules
-- enforce invariants
+Order (AR)              Plate (AR)             Ingredient (Entity)
+- OrderId                - PlateId              - IngredientId
+- plates (list)          - name                 - name
+- domain rules           - ingredients (list)  - quantity
+- max 5 plates           - domain rules         - domain rules
+- no duplicates          - max 5 ingredients
+- at least 1 plate       - positive quantities
+- records OrderCreatedEvent - records PlateCreatedEvent
 
         |
         v
 
 [Repositories (with Observability)]
 ----------------------------------
-EventRepository / VenueRepository / BookingRepository / GuestRepository
+OrderRepository / PlateRepository
 - Save / load Aggregate Roots (ARs)
 - Only ARs persisted
 - Monitored repositories (like MonitoredJpaPlateRepository) measure:
@@ -99,3 +105,85 @@ PostgreSqlConsumer
 - Update read models (Query-side)
 - Trigger downstream processes: PaymentService, NotificationService, Email/SMS
 - Event-driven eventual consistency
+
+
+
+✅ Notes on Observability Integration
+
+Repository Layer Metrics: Each monitored repository wraps persistence logic with timers & counters.
+
+Why it matters: Helps detect bottlenecks under high load (e.g., mass bookings or high-traffic events).
+
+Extensible: You can add metrics for EventBus publishing and Consumer polling to have end-to-end observability.
+
+Metrics + async design: By combining AsyncCommandBus + Event Store + monitored repositories, your SaaS system is both scalable and observable.
+
+
+
+MVP SaaS architecture, flow, and where DDD/CQRS patterns
+
+[API Gateway]
+     │
+     ├──> [Auth & Roles Service]  (JWT + RBAC)
+     │          │
+     │          └──> [UserRepository + Role/Permission]
+     │
+     └──> [Event Booking Service]  (CQRS + Event Sourcing + DDD)
+                  │
+                  ├──> [Controller Layer]
+                  │         └── Receives commands from web/mobile clients
+                  │
+                  ├──> [AsyncCommandBus]  --dispatch--> [Application Services]
+                  │                               (OrderCreator, PlateCreator)
+                  │
+                  ├──> [Aggregates / Domain Layer]
+                  │         ├── OrderAggregate
+                  │         ├── PlateAggregate
+                  │
+                  ├──> [Domain Events]
+                  │         └── e.g., PlateCreatedDomainEvent
+                  │
+                  ├──> [Event Store (PostgreSQL)]
+                  │         └── Stores serialized domain events
+                  │
+                  ├──> [Async Consumers]  (PostgreSqlConsumer)
+                  │         └── Reads events, triggers side-effects:
+                  │               ├── Notify Inventory
+                  │               ├── Update Projections/Read Models
+                  │               └── Trigger external services (Notifications / Payments)
+                  │
+                  ├──> [Monitored Repositories]
+                  │         └── e.g., MonitoredJpaPlateRepository
+                  │               └── SQL timing & metrics (Prometheus / Micrometer)
+                  │
+                  └──> [Payment Adapters] (implements PaymentOrderProcessor)
+                            ├── PayPalAdapter --> PayPalPaymentService
+                            ├── StripeAdapter --> StripePaymentService
+                            └── PayoneerAdapter --> PayoneerPaymentService
+
+
+Flow Summary
+
+Client request hits the API Gateway, validated with Auth Service JWT + RBAC.
+
+Event Booking Service receives the command via a controller.
+
+Command is dispatched through AsyncCommandBus to the corresponding Application Service (like PlateCreator or BookingCreator).
+
+Application Service creates or updates Aggregates, generating Domain Events.
+
+Domain Events are:
+
+Persisted in the PostgreSQL Event Store.
+
+Published asynchronously to Async Consumers.
+
+Async Consumers:
+
+Trigger side-effects (inventory validation, notifications, payment processing).
+
+Update Read Models / Projections for queries.
+
+Monitored Repositories capture observability metrics on database operations.
+
+Payment Adapters interact with external payment services via dependency-injected services (PayPal, Stripe, Payoneer).
